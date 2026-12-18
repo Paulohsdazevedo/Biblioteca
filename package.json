@@ -1,0 +1,12 @@
+{
+  "name": "biblioteca-casa",
+  "version": "1.0.0",
+  "description": "Catálogo da biblioteca da casa: foto da capa e da contracapa, leitura automática, estantes.",
+  "type": "module",
+  "scripts": {
+    "dev": "node servidor.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
+  }
+}
