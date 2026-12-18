@@ -30,7 +30,10 @@ export default async function handler(req, res) {
     } else if (b.acao === 'apagar') {
       const ids = (Array.isArray(b.ids) ? b.ids : [b.id]).filter(idValido);
       await mudarCatalogo(cat => { cat.livros = cat.livros.filter(l => !ids.includes(l.id)); });
-      await apagar(ids.flatMap(id => ['capa', 'contra', 'mini'].map(t => `fotos/${id}-${t}.jpg`)));
+      await apagar(ids.flatMap(id => ['capa', 'contra', 'mini', 'web'].map(t => `fotos/${id}-${t}.jpg`)));
+    } else if (b.acao === 'usarFoto') {
+      // a capa achada na internet não é a deste livro: volta a usar a foto tirada
+      await mudarCatalogo(cat => { const l = cat.livros.find(x => x.id === b.id); if (l) { l.capa_web = false; l.capa_recusada = true; } });
     } else if (b.acao === 'mover') {
       const ids = (Array.isArray(b.ids) ? b.ids : []).filter(idValido);
       await mudarCatalogo(cat => {

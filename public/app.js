@@ -67,6 +67,20 @@ function duplicado(l) {
   return outros.find(x => (isbn && x.isbn === isbn) || (l.titulo && norm(x.titulo) + '|' + norm((x.autor || '').split(';')[0]) === chave));
 }
 
+// Capa a mostrar: a da internet (edição exata) quando achada; senão a foto tirada.
+const capaUrl = (l, grande) => (l.capa_web ? `/api/foto?id=${l.id}&t=web&v=${l.capa_v || ''}` : `/api/foto?id=${l.id}&t=${grande ? 'capa' : 'mini'}`);
+
+async function procurarCapa(id, avisar) {
+  try {
+    const r = await api('/api/capa', { id });
+    const i = estado.livros.findIndex(x => x.id === id);
+    if (r.livro && i >= 0) estado.livros[i] = r.livro;
+    if (avisar) aviso(r.achou ? 'Capa encontrada ✓' : 'Não achei a capa desta edição na internet.');
+    if (r.achou && $('#lista') && !estado.selecionando) pintarLista();
+    return r.achou;
+  } catch { if (avisar) aviso('Não consegui procurar a capa agora.'); return false; }
+}
+
 // ---------- imagem ----------
 // Decodifica já reduzida (fotos de 50 MP da câmera derrubavam a aba por falta de memória no Android).
 async function reduzir(src, max, q) {
@@ -178,7 +192,7 @@ function pintarLista() {
     $('#lista').innerHTML = ls.slice(0, 400).map(l => `
       <li class="item" data-id="${l.id}">
         ${estado.selecionando ? `<input type="checkbox" class="sel" ${estado.selecionados.has(l.id) ? 'checked' : ''}>` : ''}
-        <img loading="lazy" src="/api/foto?id=${l.id}&t=mini" alt="">
+        <img loading="lazy" src="${capaUrl(l)}" alt="">
         <div class="corpo"><div class="t">${esc(l.titulo || '(sem título)')}</div>
           <div class="a">${esc([l.autor, l.editora, l.ano].filter(Boolean).join(' · '))}</div>
           ${textoLocal(l) ? `<span class="pilula ok">${esc(textoLocal(l))}</span>` : `<span class="pilula">sem estante</span>`}</div>
@@ -398,10 +412,14 @@ function editor(l, modo) {
     ${l.status === 'erro' ? `<div class="faixa erro"><span>${esc(l.erro || 'Não consegui ler as fotos.')}</span><button class="txt" id="denovo">Ler de novo</button></div>` : ''}
     ${l.observacao ? `<div class="faixa"><span>${esc(l.observacao)}</span></div>` : ''}
     <div id="dup"></div>
-    <div class="fotos">
-      <button data-foto="capa"><img src="/api/foto?id=${l.id}&t=capa" alt="capa"><span class="rot">Capa</span></button>
+    <div class="fotos${l.capa_web ? ' tres' : ''}">
+      ${l.capa_web ? `<button data-foto="web"><img src="${capaUrl(l, true)}" alt="capa da internet"><span class="rot">Capa (internet)</span></button>` : ''}
+      <button data-foto="capa"><img src="/api/foto?id=${l.id}&t=capa" alt="capa"><span class="rot">${l.capa_web ? 'Minha foto' : 'Capa'}</span></button>
       ${l.tem_contra ? `<button data-foto="contra"><img src="/api/foto?id=${l.id}&t=contra" alt="contracapa"><span class="rot">Contracapa</span></button>` : ''}
     </div>
+    ${l.status === 'ok' ? (l.capa_web
+      ? '<button class="txt" id="usarFoto">Não é esta capa? Usar minha foto</button>'
+      : '<button class="txt" id="buscarCapa">Procurar a capa na internet</button>') : ''}
     <form id="form" class="pilha" style="margin-top:14px" autocomplete="off">
       ${CAMPOS.map(([k, rotulo]) => `
         <div class="campo${duvida.has(k) ? ' duvida' : ''}" data-k="${k}"><label for="f-${k}">${rotulo}${duvida.has(k) ? '<b>confira</b>' : ''}</label>
@@ -426,7 +444,15 @@ function editor(l, modo) {
     if (e.target.name === 'titulo' || e.target.name === 'isbn' || e.target.name === 'autor') avisoDup();
   };
   ligarSeletorLocal(form);
-  for (const b of document.querySelectorAll('[data-foto]')) b.onclick = () => fotoGrande(l.id, b.dataset.foto);
+  for (const b of document.querySelectorAll('[data-foto]')) b.onclick = () => fotoGrande(l, b.dataset.foto);
+  $('#usarFoto')?.addEventListener('click', async () => {
+    try { const d = await api('/api/livros', { acao: 'usarFoto', id: l.id }); estado.livros = d.livros; aviso('Usando a sua foto.'); editor(estado.livros.find(x => x.id === l.id), modo); } catch (e) { aviso(e.message); }
+  });
+  $('#buscarCapa')?.addEventListener('click', async ev => {
+    ev.target.disabled = true; ev.target.textContent = 'Procurando…';
+    if (await procurarCapa(l.id, true)) editor(estado.livros.find(x => x.id === l.id), modo);
+    else { ev.target.disabled = false; ev.target.textContent = 'Procurar a capa na internet'; }
+  });
   $('#denovo')?.addEventListener('click', async () => {
     aviso('Lendo de novo…');
     try {
@@ -450,15 +476,18 @@ function editor(l, modo) {
     try {
       const d = await api('/api/livros', { acao: 'salvar', id: l.id, campos: dados, ...lerSeletorLocal(form), confirmar: true });
       estado.livros = d.livros; estado.estantes = d.estantes;
+      const salvo = estado.livros.find(x => x.id === l.id);
+      // confirmado: procura ao fundo a capa da edição na internet (não trava a revisão do próximo)
+      if (salvo && !salvo.capa_web && !salvo.capa_recusada) procurarCapa(l.id, false);
       if (modo === 'revisar') { aviso('Confirmado ✓'); telaRevisar(); } else { aviso('Salvo.'); history.back(); }
     } catch (err) { aviso(err.message); btn.disabled = false; }
   };
   if (duvida.size) { const primeiro = [...duvida][0]; $(`#f-${primeiro}`)?.focus({ preventScroll: true }); }
 }
 
-function fotoGrande(id, t) {
+function fotoGrande(l, t) {
   const el = $('#fotoGrande');
-  el.innerHTML = `<button class="btn" id="fechar">Fechar</button><img src="/api/foto?id=${id}&t=${t === 'capa' ? 'capa' : 'contra'}" alt="">`;
+  el.innerHTML = `<button class="btn" id="fechar">Fechar</button><img src="${t === 'web' ? capaUrl(l, true) : `/api/foto?id=${l.id}&t=${t === 'capa' ? 'capa' : 'contra'}`}" alt="">`;
   el.hidden = false;
   $('#fechar').onclick = () => { el.hidden = true; el.innerHTML = ''; };
 }
@@ -485,34 +514,75 @@ function telaEstantes() {
 rota(/^\/estante\/([a-z0-9]+)$/, id => {
   const e = estanteDe(id); if (!e) return (location.hash = '#/estantes');
   const livros = acervo().filter(l => l.estante === id);
-  const por = n => livros.filter(l => (l.prateleira || 0) === n).sort((a, b) => norm(a.autor).localeCompare(norm(b.autor)));
-  const lista = ls => ls.map(l => `<a class="livrinho" href="#/livro/${l.id}" style="display:block"><b>${esc(l.titulo)}</b> <small>${esc(l.autor)}</small></a>`).join('');
-  const bloco = (n, rotulo) => {
-    const ls = por(n);
-    return `<div class="prat" id="mod-${n}">${esc(rotulo)}<span>${ls.length} livro${ls.length === 1 ? '' : 's'}</span></div>${lista(ls) || '<div class="suave" style="padding:6px 0">vazia</div>'}`;
-  };
-  let corpo;
-  if (ehGrade(e)) {
-    const cel = n => `<button type="button" class="celula${por(n).length ? ' cheia' : ''}" data-mod="${n}"><b>${n}</b><span>${por(n).length || ''}</span></button>`;
-    corpo = `<div class="grade" style="grid-template-columns:repeat(${e.colunas},1fr)">${Array.from({ length: e.prateleiras }, (_, i) => cel(i + 1)).join('')}</div>
-      <div class="suave" style="margin:6px 0 0">Módulos numerados da esquerda para a direita, de cima para baixo. Toque num módulo para ver os livros.</div>
-      <div id="painelMod"></div>`;
-  } else {
-    corpo = Array.from({ length: e.prateleiras }, (_, i) => bloco(i + 1, `Prateleira ${i + 1}`)).join('');
-  }
+  const por = n => livros.filter(l => (l.prateleira || 0) === n).sort((a, b) => norm(a.autor).localeCompare(norm(b.autor)) || norm(a.titulo).localeCompare(norm(b.titulo)));
+  const capas = ls => ls.length
+    ? `<div class="capas">${ls.map(l => `<a class="capa-card" href="#/livro/${l.id}"><img loading="lazy" src="${capaUrl(l)}" alt=""><b>${esc(l.titulo)}</b><small>${esc((l.autor || '').split(';')[0])}</small></a>`).join('')}</div>`
+    : '<div class="suave" style="padding:6px 0">Nenhum livro aqui ainda.</div>';
+  const painel = (n, rotulo) => `<div class="prat">${esc(rotulo)}<span>${por(n).length} livro${por(n).length === 1 ? '' : 's'}</span></div>${capas(por(n))}`;
   tela(`
     <div class="cab"><h1>${esc(e.nome)}</h1><a class="txt fixo" href="#/estantes">‹ Estantes</a></div>
-    <div class="suave">${esc(e.comodo)}${e.comodo ? ' · ' : ''}${ehGrade(e) ? `${e.colunas} colunas × ${Math.ceil(e.prateleiras / e.colunas)} fileiras` : 'prateleira 1 = a mais alta'}</div>
-    ${corpo}
-    ${por(0).length ? `<div class="prat">Sem ${palavraPrat(e).toLowerCase()}<span>${por(0).length}</span></div>${lista(por(0))}` : ''}
+    <div class="suave" style="margin-bottom:10px">${esc(e.comodo)}${e.comodo ? ' · ' : ''}${ehGrade(e) ? `${e.colunas} colunas × ${Math.ceil(e.prateleiras / e.colunas)} fileiras` : 'prateleira 1 = a mais alta'} · toque ${ehGrade(e) ? 'num módulo' : 'numa prateleira'}</div>
+    ${desenhoEstante(e, n => por(n).length)}
+    <div id="painelMod"></div>
+    ${por(0).length ? `<div class="prat">Sem ${palavraPrat(e).toLowerCase()}<span>${por(0).length}</span></div>${capas(por(0))}` : ''}
     <div class="linha" style="margin-top:22px"><a class="btn sec" href="#/estante-editar/${e.id}">Editar estante</a></div>`);
-  for (const b of document.querySelectorAll('[data-mod]')) b.onclick = () => {
-    const n = Number(b.dataset.mod);
-    document.querySelectorAll('.celula').forEach(c => c.classList.toggle('marcada', c === b));
-    $('#painelMod').innerHTML = bloco(n, rotuloPrat(e, n));
+  const svg = $('.estante-svg');
+  for (const g of document.querySelectorAll('[data-mod]')) g.onclick = () => {
+    const n = Number(g.dataset.mod);
+    svg.classList.add('tem-sel');
+    document.querySelectorAll('[data-mod]').forEach(x => x.classList.toggle('ativo', x === g));
+    $('#painelMod').innerHTML = painel(n, rotuloPrat(e, n));
     $('#painelMod').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 }, { aba: 'estantes' });
+
+// Desenho da estante em vetor, inspirado na estante da parede: fundo coral, montantes de aço grafite,
+// fileira de cima só com enfeites (fora da numeração). Cada módulo mostra lombadas conforme os livros que tem.
+function desenhoEstante(e, contar) {
+  const C = e.colunas || 1, F = Math.ceil(e.prateleiras / C);
+  const W = C === 1 ? 320 : 100, H = C === 1 ? 74 : 120, P = 8, TOPO = 46, BASE = 14;
+  const L = C * W + (C + 1) * P, A = TOPO + F * H + BASE;
+  const x0 = c => P + c * (W + P);
+  const CORES = ['#f2ead7', '#1f2f4a', '#2b2b2b', '#e9c46a', '#2a6f6b', '#fbfaf5', '#7a3b2e', '#3f6c9a', '#d9cbb0', '#1d1d1f', '#8aa07a', '#c45b3c'];
+  let semente = 0;
+  const acaso = () => { semente = (semente * 9301 + 49297) % 233280; return semente / 233280; };
+  let svg = `<svg class="estante-svg" viewBox="0 0 ${L} ${A}" role="img" aria-label="Desenho da estante ${esc(e.nome)}">
+    <rect x="0" y="0" width="${L}" height="${A}" fill="#ee8676"/>
+    <rect x="0" y="0" width="${L}" height="${TOPO}" fill="#f6b3a8"/>
+    <rect x="0" y="${TOPO - 6}" width="${L}" height="6" fill="#f7a596"/><rect x="0" y="${TOPO}" width="${L}" height="1.5" fill="#c9675a"/>`;
+  // enfeites da fileira de cima (como na foto)
+  if (C > 2) svg += `<g fill="#6b3f26" opacity=".85"><path d="M${x0(2) + 40} ${TOPO - 6}v-14h4v-8h3l3 -4 2 4h2v8h-2v14h-2v-10h-6v10z"/></g>
+    <rect x="${x0(1) + 60}" y="${TOPO - 20}" width="12" height="14" rx="2" fill="#f4efe6"/>
+    <rect x="${x0(C - 2) + 30}" y="${TOPO - 28}" width="22" height="22" fill="#c9a45a"/><rect x="${x0(C - 2) + 34}" y="${TOPO - 24}" width="14" height="14" fill="#efe6cf"/>`;
+  for (let f = 0; f < F; f++) {
+    const y = TOPO + f * H;
+    for (let c = 0; c < C; c++) {
+      const n = f * C + c + 1; if (n > e.prateleiras) break;
+      const x = x0(c), k = contar(n);
+      semente = n * 7919;
+      let lombadas = '', bx = x + 36;
+      const maxX = x + W - 6;
+      for (let i = 0; i < k && bx < maxX; i++) {
+        const w = 4 + Math.round(acaso() * 4), h = (H - 14) * (0.55 + acaso() * 0.33);
+        lombadas += `<rect x="${bx.toFixed(1)}" y="${(y + H - 6 - h).toFixed(1)}" width="${w}" height="${h.toFixed(1)}" fill="${CORES[Math.floor(acaso() * CORES.length)]}" stroke="rgba(0,0,0,.25)" stroke-width=".4"/>`;
+        bx += w + 0.6;
+      }
+      svg += `<g class="mod" data-mod="${n}">
+        <rect x="${x}" y="${y}" width="${W}" height="${H}" fill="#ee8676"/>
+        <rect x="${x}" y="${y}" width="${W}" height="10" fill="#d9705f" opacity=".45"/>
+        ${lombadas}
+        <rect x="${x}" y="${y + H - 6}" width="${W}" height="6" fill="#f7a596"/><rect x="${x}" y="${y + H}" width="${W}" height="1.5" fill="#c9675a"/>
+        <circle cx="${x + 18}" cy="${y + 24}" r="15" fill="#fffdf8" opacity=".96"/>
+        <text x="${x + 18}" y="${y + 31}" text-anchor="middle" font-size="${n > 9 ? 17 : 20}" font-weight="700" fill="#3a2a26" font-family="-apple-system, Roboto, sans-serif">${n}</text>
+        <rect class="contorno" x="${x + 1.5}" y="${y + 1.5}" width="${W - 3}" height="${H - 3}" fill="transparent" stroke="transparent" stroke-width="3" rx="2"/>
+      </g>`;
+    }
+  }
+  // montantes de aço (por cima dos módulos, como na estante real) e base
+  for (let c = 0; c <= C; c++) svg += `<rect x="${c * (W + P)}" y="0" width="${P}" height="${A}" fill="#4a4a4f"/><rect x="${c * (W + P) + 1.5}" y="0" width="1.5" height="${A}" fill="#6b6b70"/>`;
+  svg += `<rect x="0" y="${A - BASE + 4}" width="${L}" height="${BASE - 4}" fill="#5b4a46"/></svg>`;
+  return svg;
+}
 
 function formEstante(e) {
   tela(`
@@ -551,12 +621,25 @@ rota(/^\/ajustes$/, () => {
     <div class="cab"><h2>Ajustes</h2><a class="txt fixo" href="#/">‹ Voltar</a></div>
     <div class="pilha">
       <div id="instalar"></div>
+      <button class="btn sec grande" id="capasLote">Procurar capas na internet</button>
+      <p class="suave" id="capasInfo">Para livros já confirmados que ainda estão com a foto tirada.</p>
       <button class="btn grande" id="csv">Baixar planilha (CSV)</button>
       <p class="suave">Uma cópia de segurança do acervo, que abre no Excel e no Google Planilhas.</p>
       <button class="btn sec grande" id="sair">Sair deste aparelho</button>
       <p class="suave">Versão ${esc(VERSAO_APP)} · ${acervo().length} livros</p>
     </div>`);
   $('#csv').onclick = baixarCsv; pintarInstalar(true);
+  $('#capasLote').onclick = async ev => {
+    const faltam = acervo().filter(l => !l.capa_web && !l.capa_recusada);
+    if (!faltam.length) return aviso('Todos já têm capa da internet (ou você escolheu a foto).');
+    ev.target.disabled = true; let achadas = 0;
+    for (const [k, l] of faltam.entries()) {
+      ev.target.textContent = `Procurando ${k + 1} de ${faltam.length}…`;
+      if (await procurarCapa(l.id, false)) achadas++;
+    }
+    ev.target.disabled = false; ev.target.textContent = 'Procurar capas na internet';
+    $('#capasInfo').textContent = `Achei ${achadas} de ${faltam.length}. Os outros continuam com a foto tirada.`;
+  };
   $('#sair').onclick = () => { document.cookie = 'codigo=; path=/; max-age=0'; location.reload(); };
 }, { aba: 'acervo', semMenu: true });
 
