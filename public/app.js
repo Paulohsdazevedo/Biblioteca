@@ -18,8 +18,10 @@ const estado = {
   filtros: { q: '', estante: '', assunto: '', editora: '', ordem: 'titulo' },
   selecionando: false, selecionados: new Set(),
   local: JSON.parse(localStorage.getItem('bib.local') || '{}'),   // estante/prateleira "em que estou arrumando"
-  slots: { capa: null, contra: null },
+  slots: lerSlots(),
 };
+function lerSlots() { try { return { capa: null, contra: null, ...JSON.parse(sessionStorage.getItem('bib.slots') || '{}') }; } catch { return { capa: null, contra: null }; } }
+function guardarSlots() { try { sessionStorage.setItem('bib.slots', JSON.stringify(estado.slots)); } catch { /* sem espaço: segue sem guardar */ } }
 
 // ---------- rede ----------
 async function api(url, corpo) {
@@ -48,9 +50,14 @@ const estanteDe = id => estado.estantes.find(e => e.id === id);
 const rascunhos = () => estado.livros.filter(l => l.status === 'revisar' || l.status === 'erro');
 const lendo = () => estado.livros.filter(l => l.status === 'lendo');
 const acervo = () => estado.livros.filter(l => l.status === 'ok');
+// Estante com colunas = grade de módulos numerados por fileira (esq→dir, de cima p/ baixo); senão, prateleiras em pilha.
+const ehGrade = e => (e?.colunas || 1) > 1;
+const palavraPrat = e => (ehGrade(e) ? 'Módulo' : 'Prateleira');
+const fileiraDe = (e, n) => Math.ceil(n / e.colunas), colunaDe = (e, n) => ((n - 1) % e.colunas) + 1;
+const rotuloPrat = (e, n) => (ehGrade(e) ? `Módulo ${n} (fileira ${fileiraDe(e, n)}, coluna ${colunaDe(e, n)})` : `Prateleira ${n}`);
 const textoLocal = l => {
   const e = estanteDe(l.estante);
-  return e ? `${e.nome}${l.prateleira ? ` · prateleira ${l.prateleira}` : ''}` : '';
+  return e ? `${e.nome}${l.prateleira ? ` · ${palavraPrat(e).toLowerCase()} ${l.prateleira}` : ''}` : '';
 };
 
 function duplicado(l) {
@@ -61,13 +68,22 @@ function duplicado(l) {
 }
 
 // ---------- imagem ----------
-async function reduzir(file, max, q) {
-  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' });
-  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+// Decodifica já reduzida (fotos de 50 MP da câmera derrubavam a aba por falta de memória no Android).
+async function reduzir(src, max, q) {
+  let bmp;
+  try { bmp = await createImageBitmap(src, { resizeWidth: 1400, resizeQuality: 'medium', imageOrientation: 'from-image' }); }
+  catch { bmp = await createImageBitmap(src, { imageOrientation: 'from-image' }); }
+  const grande = desenharReduzido(bmp, max);
+  const out = { grande: grande.toDataURL('image/jpeg', q), mini: desenharReduzido(grande, 260).toDataURL('image/jpeg', 0.7) };
+  bmp.close?.(); grande.width = grande.height = 0;
+  return out;
+}
+function desenharReduzido(origem, max) {
+  const w = origem.videoWidth || origem.width, h = origem.videoHeight || origem.height, k = Math.min(1, max / Math.max(w, h));
   const c = document.createElement('canvas');
-  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
-  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', q);
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(origem, 0, 0, c.width, c.height);
+  return c;
 }
 
 // ---------- roteador ----------
@@ -132,6 +148,7 @@ function telaAcervo() {
   const opt = (v, t, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(t)}</option>`;
   tela(`
     <div class="cab"><h1>Biblioteca</h1><span class="suave" id="contagem"></span></div>
+    <div id="instalar"></div>
     ${nRev || nLendo ? `<a class="faixa" href="#/revisar"><span><b>${nRev}</b> para revisar${nLendo ? ` · ${nLendo} lendo…` : ''}</span><span>Revisar ›</span></a>` : ''}
     <input id="busca" type="search" placeholder="Buscar título, autor, editora…" value="${esc(f.q)}" autocomplete="off">
     <div class="filtros">
@@ -147,7 +164,7 @@ function telaAcervo() {
   for (const [id, k] of [['fEstante', 'estante'], ['fAssunto', 'assunto'], ['fEditora', 'editora'], ['fOrdem', 'ordem']])
     $('#' + id).onchange = e => { f[k] = e.target.value; pintarLista(); };
   $('#selecionar').onclick = () => { estado.selecionando = !estado.selecionando; estado.selecionados.clear(); telaAcervo(); };
-  pintarLista();
+  pintarLista(); pintarInstalar();
 }
 
 function pintarLista() {
@@ -211,12 +228,12 @@ function folhaMover(ids) {
 // seletor estante + prateleira (usado no editor, na câmera e ao mover)
 function seletorLocal(estanteId, prateleira) {
   const opts = ['<option value="">Sem estante</option>', ...estado.estantes.map(e => `<option value="${e.id}"${e.id === estanteId ? ' selected' : ''}>${esc(e.nome)}</option>`)].join('');
-  return `<div class="linha seletor-local"><select class="s-estante">${opts}</select><select class="s-prat fixo" style="max-width:150px">${opcoesPrateleira(estanteId, prateleira)}</select></div>`;
+  return `<div class="linha seletor-local"><select class="s-estante">${opts}</select><select class="s-prat fixo" style="max-width:190px">${opcoesPrateleira(estanteId, prateleira)}</select></div>`;
 }
 function opcoesPrateleira(estanteId, prateleira) {
   const e = estanteDe(estanteId);
   if (!e) return '<option value="">—</option>';
-  return '<option value="">Prateleira…</option>' + Array.from({ length: e.prateleiras }, (_, i) => `<option value="${i + 1}"${prateleira === i + 1 ? ' selected' : ''}>Prateleira ${i + 1}</option>`).join('');
+  return `<option value="">${palavraPrat(e)}…</option>` + Array.from({ length: e.prateleiras }, (_, i) => `<option value="${i + 1}"${prateleira === i + 1 ? ' selected' : ''}>${esc(ehGrade(e) ? `Módulo ${i + 1} · F${fileiraDe(e, i + 1)} C${colunaDe(e, i + 1)}` : `Prateleira ${i + 1}`)}</option>`).join('');
 }
 function ligarSeletorLocal(raiz, aoMudar) {
   const se = $('.s-estante', raiz), sp = $('.s-prat', raiz);
@@ -233,39 +250,72 @@ rota(/^\/add$/, telaAdd, { aba: 'add' });
 
 function telaAdd() {
   const s = estado.slots;
+  const rotulo = k => (k === 'capa' ? 'Capa' : 'Contracapa');
   tela(`
     <div class="cab"><h1>Novo livro</h1></div>
     <div class="suave" style="margin-bottom:6px">Estou arrumando em:</div>
     <div id="localAtual">${seletorLocal(estado.local.estante, estado.local.prateleira)}</div>
     <div class="slots">
       ${['capa', 'contra'].map(k => `
-        <label class="slot" id="slot-${k}">
-          <input type="file" accept="image/*" capture="environment" data-k="${k}">
-          ${s[k] ? `<img src="${s[k].grande}" alt=""><span class="rot">${k === 'capa' ? 'Capa' : 'Contracapa'} ✓</span>`
-                 : `<span class="grande">📷</span><span>${k === 'capa' ? 'Capa' : 'Contracapa'}</span>`}
-        </label>`).join('')}
+        <div class="slotcol">
+          <button type="button" class="slot" data-camera="${k}">
+            ${s[k] ? `<img src="${s[k].grande}" alt=""><span class="rot">${rotulo(k)} ✓</span>`
+                   : `<span class="grande">📷</span><span>${rotulo(k)}</span>`}
+          </button>
+          <label class="btn sec pequeno">🖼 Galeria<input type="file" accept="image/*" data-k="${k}" hidden></label>
+        </div>`).join('')}
     </div>
     <button class="btn grande" id="enviar" ${s.capa ? '' : 'disabled'}>Enviar e próximo livro</button>
+    ${s.capa || s.contra ? '<button class="txt" id="limpar" style="width:100%;text-align:center">Descartar estas fotos</button>' : ''}
     <p class="suave" style="text-align:center;margin:8px 0 0">${s.capa && !s.contra ? 'Sem contracapa o ISBN, a edição e o ano podem ficar em branco.' : 'Pode fotografar vários livros em seguida: a leitura acontece ao fundo.'}</p>
     <div class="status" id="status"></div>`);
   ligarSeletorLocal($('#localAtual'), () => {
     estado.local = lerSeletorLocal($('#localAtual'));
     localStorage.setItem('bib.local', JSON.stringify(estado.local));
   });
-  for (const inp of document.querySelectorAll('.slot input')) inp.onchange = async () => {
+  for (const b of document.querySelectorAll('[data-camera]')) b.onclick = () => abrirCamera(b.dataset.camera);
+  for (const inp of document.querySelectorAll('.slotcol input[type=file]')) inp.onchange = async () => {
     const f = inp.files[0]; if (!f) return;
-    try {
-      estado.slots[inp.dataset.k] = { grande: await reduzir(f, 1500, 0.8), mini: inp.dataset.k === 'capa' ? await reduzir(f, 260, 0.7) : null };
-    } catch { aviso('Não consegui abrir essa foto.'); }
+    try { estado.slots[inp.dataset.k] = await reduzir(f, 1500, 0.8); guardarSlots(); }
+    catch { aviso('Não consegui abrir essa foto.'); }
     telaAdd();
   };
+  $('#limpar')?.addEventListener('click', () => { estado.slots = { capa: null, contra: null }; guardarSlots(); telaAdd(); });
   $('#enviar').onclick = () => {
     const { capa, contra } = estado.slots;
     estado.fila.push({ id: novoId(), capa: capa.grande, mini: capa.mini, contra: contra?.grande || null, ...lerSeletorLocal($('#localAtual')), tentativas: 0, falhou: false });
-    estado.slots = { capa: null, contra: null };
+    estado.slots = { capa: null, contra: null }; guardarSlots();
     processarFila(); telaAdd(); aviso('Enviado. Pode fotografar o próximo.');
   };
   pintarStatus();
+}
+
+// Câmera dentro do app: não sai da página (no Android, abrir o app da câmera podia fechar o navegador por falta de memória).
+async function abrirCamera(inicio) {
+  let fluxo;
+  try {
+    fluxo = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } }, audio: false });
+  } catch { return aviso('Não consegui abrir a câmera. Use o botão Galeria.'); }
+  let atual = inicio;
+  const el = document.createElement('div'); el.id = 'camera';
+  el.innerHTML = `<video playsinline muted autoplay></video>
+    <div class="cam-topo"><b id="camRotulo"></b><button type="button" class="btn sec" id="camFechar">Fechar</button></div>
+    <div class="cam-base"><button type="button" class="btn sec" id="camPular" hidden>Sem contracapa</button><button type="button" id="camDisparo" aria-label="Fotografar"></button><span></span></div>`;
+  document.body.append(el);
+  const v = $('video', el); v.srcObject = fluxo; await v.play().catch(() => {});
+  const fechar = () => { fluxo.getTracks().forEach(t => t.stop()); el.remove(); telaAdd(); };
+  const marcar = () => { $('#camRotulo', el).textContent = atual === 'capa' ? 'Foto da CAPA' : 'Foto da CONTRACAPA'; $('#camPular', el).hidden = !(atual === 'contra' && inicio === 'capa'); };
+  marcar();
+  $('#camFechar', el).onclick = fechar;
+  $('#camPular', el).onclick = fechar;
+  $('#camDisparo', el).onclick = async () => {
+    if (!v.videoWidth) return;
+    const c = desenharReduzido(v, 1500);
+    estado.slots[atual] = { grande: c.toDataURL('image/jpeg', 0.8), mini: desenharReduzido(c, 260).toDataURL('image/jpeg', 0.7) };
+    c.width = c.height = 0; guardarSlots();
+    el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 120);
+    if (atual === 'capa' && inicio === 'capa') { atual = 'contra'; marcar(); } else fechar();
+  };
 }
 
 function pintarStatus() {
@@ -424,7 +474,7 @@ function telaEstantes() {
     <div class="pilha">
       ${estado.estantes.map(e => {
         const n = livros.filter(l => l.estante === e.id).length;
-        return `<a class="cartao" href="#/estante/${e.id}"><div class="t">${esc(e.nome)}</div><div class="suave">${esc(e.comodo ? e.comodo + ' · ' : '')}${e.prateleiras} prateleira${e.prateleiras > 1 ? 's' : ''} · ${n} livro${n === 1 ? '' : 's'}</div></a>`;
+        return `<a class="cartao" href="#/estante/${e.id}"><div class="t">${esc(e.nome)}</div><div class="suave">${esc(e.comodo ? e.comodo + ' · ' : '')}${e.prateleiras} ${ehGrade(e) ? 'módulos' : e.prateleiras > 1 ? 'prateleiras' : 'prateleira'} · ${n} livro${n === 1 ? '' : 's'}</div></a>`;
       }).join('')}
       ${estado.estantes.length ? '' : '<div class="vazio">Crie as estantes da casa (nome e número de prateleiras) para dizer onde cada livro fica.</div>'}
       ${sem ? `<a class="cartao" href="#/" data-sem><div class="t">Sem estante</div><div class="suave">${sem} livro${sem === 1 ? '' : 's'} ainda sem lugar</div></a>` : ''}
@@ -436,14 +486,32 @@ rota(/^\/estante\/([a-z0-9]+)$/, id => {
   const e = estanteDe(id); if (!e) return (location.hash = '#/estantes');
   const livros = acervo().filter(l => l.estante === id);
   const por = n => livros.filter(l => (l.prateleira || 0) === n).sort((a, b) => norm(a.autor).localeCompare(norm(b.autor)));
-  const bloco = (rotulo, ls) => `<div class="prat">${rotulo}<span>${ls.length} livro${ls.length === 1 ? '' : 's'}</span></div>
-    ${ls.map(l => `<a class="livrinho" href="#/livro/${l.id}" style="display:block"><b>${esc(l.titulo)}</b> <small>${esc(l.autor)}</small></a>`).join('') || '<div class="suave" style="padding:6px 0">vazia</div>'}`;
+  const lista = ls => ls.map(l => `<a class="livrinho" href="#/livro/${l.id}" style="display:block"><b>${esc(l.titulo)}</b> <small>${esc(l.autor)}</small></a>`).join('');
+  const bloco = (n, rotulo) => {
+    const ls = por(n);
+    return `<div class="prat" id="mod-${n}">${esc(rotulo)}<span>${ls.length} livro${ls.length === 1 ? '' : 's'}</span></div>${lista(ls) || '<div class="suave" style="padding:6px 0">vazia</div>'}`;
+  };
+  let corpo;
+  if (ehGrade(e)) {
+    const cel = n => `<button type="button" class="celula${por(n).length ? ' cheia' : ''}" data-mod="${n}"><b>${n}</b><span>${por(n).length || ''}</span></button>`;
+    corpo = `<div class="grade" style="grid-template-columns:repeat(${e.colunas},1fr)">${Array.from({ length: e.prateleiras }, (_, i) => cel(i + 1)).join('')}</div>
+      <div class="suave" style="margin:6px 0 0">Módulos numerados da esquerda para a direita, de cima para baixo. Toque num módulo para ver os livros.</div>
+      <div id="painelMod"></div>`;
+  } else {
+    corpo = Array.from({ length: e.prateleiras }, (_, i) => bloco(i + 1, `Prateleira ${i + 1}`)).join('');
+  }
   tela(`
     <div class="cab"><h1>${esc(e.nome)}</h1><a class="txt fixo" href="#/estantes">‹ Estantes</a></div>
-    <div class="suave">${esc(e.comodo)}${e.comodo ? ' · ' : ''}prateleira 1 = a mais alta</div>
-    ${Array.from({ length: e.prateleiras }, (_, i) => bloco(`Prateleira ${i + 1}`, por(i + 1))).join('')}
-    ${por(0).length ? bloco('Sem prateleira', por(0)) : ''}
+    <div class="suave">${esc(e.comodo)}${e.comodo ? ' · ' : ''}${ehGrade(e) ? `${e.colunas} colunas × ${Math.ceil(e.prateleiras / e.colunas)} fileiras` : 'prateleira 1 = a mais alta'}</div>
+    ${corpo}
+    ${por(0).length ? `<div class="prat">Sem ${palavraPrat(e).toLowerCase()}<span>${por(0).length}</span></div>${lista(por(0))}` : ''}
     <div class="linha" style="margin-top:22px"><a class="btn sec" href="#/estante-editar/${e.id}">Editar estante</a></div>`);
+  for (const b of document.querySelectorAll('[data-mod]')) b.onclick = () => {
+    const n = Number(b.dataset.mod);
+    document.querySelectorAll('.celula').forEach(c => c.classList.toggle('marcada', c === b));
+    $('#painelMod').innerHTML = bloco(n, rotuloPrat(e, n));
+    $('#painelMod').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
 }, { aba: 'estantes' });
 
 function formEstante(e) {
@@ -452,7 +520,8 @@ function formEstante(e) {
     <form id="form" class="pilha">
       <div class="campo"><label>Nome</label><input name="nome" value="${esc(e?.nome || '')}" placeholder="Ex.: Estante da sala" required></div>
       <div class="campo"><label>Cômodo (opcional)</label><input name="comodo" value="${esc(e?.comodo || '')}" placeholder="Ex.: Sala de estar"></div>
-      <div class="campo"><label>Número de prateleiras</label><input name="prateleiras" type="number" min="1" max="40" inputmode="numeric" value="${e?.prateleiras || 5}" required></div>
+      <div class="campo"><label>Total de prateleiras (ou módulos)</label><input name="prateleiras" type="number" min="1" max="200" inputmode="numeric" value="${e?.prateleiras || 5}" required></div>
+      <div class="campo"><label>Colunas por fileira (1 = prateleiras em pilha; mais de 1 = grade de módulos)</label><input name="colunas" type="number" min="1" max="20" inputmode="numeric" value="${e?.colunas || 1}" required></div>
       <button class="btn grande" type="submit">Salvar</button>
       ${e ? '<button class="btn perigo grande" type="button" id="apagar">Excluir estante (os livros ficam sem estante)</button>' : ''}
     </form>`);
@@ -460,7 +529,7 @@ function formEstante(e) {
     ev.preventDefault();
     const f = Object.fromEntries(new FormData(ev.target));
     try {
-      const d = await api('/api/livros', { acao: 'estante', id: e?.id, nome: f.nome, comodo: f.comodo, prateleiras: Number(f.prateleiras) });
+      const d = await api('/api/livros', { acao: 'estante', id: e?.id, nome: f.nome, comodo: f.comodo, prateleiras: Number(f.prateleiras), colunas: Number(f.colunas) });
       estado.livros = d.livros; estado.estantes = d.estantes;
       aviso('Estante salva.');
       if (e) location.hash = `#/estante/${e.id}`;
@@ -481,12 +550,13 @@ rota(/^\/ajustes$/, () => {
   tela(`
     <div class="cab"><h2>Ajustes</h2><a class="txt fixo" href="#/">‹ Voltar</a></div>
     <div class="pilha">
+      <div id="instalar"></div>
       <button class="btn grande" id="csv">Baixar planilha (CSV)</button>
       <p class="suave">Uma cópia de segurança do acervo, que abre no Excel e no Google Planilhas.</p>
       <button class="btn sec grande" id="sair">Sair deste aparelho</button>
       <p class="suave">Versão ${esc(VERSAO_APP)} · ${acervo().length} livros</p>
     </div>`);
-  $('#csv').onclick = baixarCsv;
+  $('#csv').onclick = baixarCsv; pintarInstalar(true);
   $('#sair').onclick = () => { document.cookie = 'codigo=; path=/; max-age=0'; location.reload(); };
 }, { aba: 'acervo', semMenu: true });
 
@@ -498,6 +568,24 @@ function baixarCsv() {
   const blob = new Blob(['﻿' + linhas.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
   a.download = `biblioteca-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+}
+
+// ---------- instalar como aplicativo ----------
+let promptInstalar = null;
+const instalado = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); promptInstalar = e; pintarInstalar(); });
+window.addEventListener('appinstalled', () => { promptInstalar = null; aviso('App instalado ✓'); pintarInstalar(); });
+function pintarInstalar(sempre) {
+  const el = $('#instalar'); if (!el) return;
+  if (instalado()) { el.innerHTML = sempre ? '<p class="suave">App já instalado neste aparelho ✓</p>' : ''; return; }
+  if (!sempre && localStorage.getItem('bib.semInstalar')) { el.innerHTML = ''; return; }
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const texto = promptInstalar ? 'Instale o app na tela inicial do celular.'
+    : ios ? 'No iPhone: toque em Compartilhar ⬆︎ e depois em “Adicionar à Tela de Início”.'
+    : 'No menu ⋮ do navegador, toque em “Instalar app” ou “Adicionar à tela inicial”.';
+  el.innerHTML = `<div class="faixa"><span>${texto}</span>${promptInstalar ? '<button class="btn" id="btnInstalar" style="min-height:40px">Instalar</button>' : ''}${sempre ? '' : '<button class="txt fixo" id="fecharInstalar" aria-label="Dispensar">✕</button>'}</div>`;
+  $('#btnInstalar')?.addEventListener('click', async () => { promptInstalar.prompt(); await promptInstalar.userChoice.catch(() => {}); promptInstalar = null; pintarInstalar(sempre); });
+  $('#fecharInstalar')?.addEventListener('click', () => { localStorage.setItem('bib.semInstalar', '1'); el.innerHTML = ''; });
 }
 
 // ---------- sondagem (enquanto há leituras em andamento) ----------

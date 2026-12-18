@@ -2,7 +2,7 @@ import { autorizado, origemOk } from '../lib/auth.mjs';
 import { lerCatalogo, mudarCatalogo, apagar } from '../lib/armazem.mjs';
 import { limpar, idValido, novoId } from '../lib/livro.mjs';
 
-const prateleiraOk = n => Number.isInteger(n) && n >= 1 && n <= 40;
+const prateleiraOk = n => Number.isInteger(n) && n >= 1 && n <= 200;
 
 // GET  -> { livros, estantes }
 // POST -> { acao: 'salvar' | 'apagar' | 'mover' | 'estante' | 'apagarEstante' | 'importar', ... }
@@ -43,11 +43,11 @@ export default async function handler(req, res) {
     } else if (b.acao === 'estante') {
       const nome = String(b.nome || '').trim().slice(0, 60);
       const prateleiras = Number(b.prateleiras);
-      if (!nome || !prateleiraOk(prateleiras)) return res.status(400).send('Dê um nome e o número de prateleiras (1 a 40).');
+      if (!nome || !prateleiraOk(prateleiras)) return res.status(400).send('Dê um nome e o total de prateleiras (1 a 200).');
       await mudarCatalogo(cat => {
         let e = b.id && cat.estantes.find(x => x.id === b.id);
         if (!e) { e = { id: novoId(), ordem: cat.estantes.length }; cat.estantes.push(e); }
-        e.nome = nome; e.prateleiras = prateleiras; e.comodo = String(b.comodo || '').trim().slice(0, 60);
+        e.nome = nome; e.prateleiras = prateleiras; e.colunas = Math.min(20, Math.max(1, parseInt(b.colunas, 10) || 1)); e.comodo = String(b.comodo || '').trim().slice(0, 60);
         // prateleiras que deixaram de existir: livros ficam na estante, sem prateleira
         for (const l of cat.livros) if (l.estante === e.id && l.prateleira > prateleiras) l.prateleira = null;
       });
