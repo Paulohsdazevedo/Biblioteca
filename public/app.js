@@ -440,7 +440,7 @@ rota(/^\/estante\/([a-z0-9]+)$/, id => {
     ${ls.map(l => `<a class="livrinho" href="#/livro/${l.id}" style="display:block"><b>${esc(l.titulo)}</b> <small>${esc(l.autor)}</small></a>`).join('') || '<div class="suave" style="padding:6px 0">vazia</div>'}`;
   tela(`
     <div class="cab"><h1>${esc(e.nome)}</h1><a class="txt fixo" href="#/estantes">‹ Estantes</a></div>
-    <div class="suave">${esc(e.comodo)}</div>
+    <div class="suave">${esc(e.comodo)}${e.comodo ? ' · ' : ''}prateleira 1 = a mais alta</div>
     ${Array.from({ length: e.prateleiras }, (_, i) => bloco(`Prateleira ${i + 1}`, por(i + 1))).join('')}
     ${por(0).length ? bloco('Sem prateleira', por(0)) : ''}
     <div class="linha" style="margin-top:22px"><a class="btn sec" href="#/estante-editar/${e.id}">Editar estante</a></div>`);
